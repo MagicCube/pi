@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { convertResponsesMessages } from "../src/api/openai-responses-shared.ts";
 import { getModel } from "../src/compat.ts";
-import type { AssistantMessage, Context, ToolResultMessage, Usage } from "../src/types.ts";
+import type { AssistantMessage, Context, Model, ToolResultMessage, Usage } from "../src/types.ts";
 import { shortHash } from "../src/utils/hash.ts";
 
 const COPILOT_RAW_TOOL_CALL_ID =
@@ -17,6 +17,55 @@ const usage: Usage = {
 };
 
 describe("OpenAI Responses foreign tool call ID normalization", () => {
+	it("drops the Responses item ID for providers that only accept call IDs", () => {
+		const model: Model<"openai-responses"> = {
+			...getModel("openai", "gpt-5.4"),
+			id: "responses-proxy-model",
+			provider: "responses-proxy",
+		};
+		const toolCallId = "call_123|fc_456";
+		const assistant: AssistantMessage = {
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					id: toolCallId,
+					name: "lookup",
+					arguments: { query: "pi" },
+				},
+			],
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-5.4",
+			usage,
+			stopReason: "toolUse",
+			timestamp: Date.now() - 2000,
+		};
+		const toolResult: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId,
+			toolName: "lookup",
+			content: [{ type: "text", text: "ok" }],
+			isError: false,
+			timestamp: Date.now() - 1000,
+		};
+		const context: Context = {
+			messages: [assistant, toolResult],
+		};
+
+		const input = convertResponsesMessages(model, context, new Set(["openai", "openai-codex", "opencode"]));
+		const functionCall = input.find((item) => item.type === "function_call");
+		const functionCallOutput = input.find((item) => item.type === "function_call_output");
+
+		expect(functionCall?.type).toBe("function_call");
+		expect(functionCallOutput?.type).toBe("function_call_output");
+		if (functionCall?.type !== "function_call" || functionCallOutput?.type !== "function_call_output") {
+			throw new Error("Expected paired function call items");
+		}
+		expect(functionCall.call_id).toBe("call_123");
+		expect(functionCallOutput.call_id).toBe("call_123");
+	});
+
 	it("hashes foreign Copilot tool item IDs into a bounded Codex-safe fc_<hash> shape", () => {
 		const model = getModel("openai-codex", "gpt-5.5");
 		const assistant: AssistantMessage = {
